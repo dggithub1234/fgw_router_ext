@@ -1,0 +1,20 @@
+# ==========================================================
+# FiberGateway manual device names
+#
+# Save this file as:  <Home Assistant config folder>/manual_macs.txt
+# (the same folder that contains configuration.yaml)
+#
+# Format, one device per line:   MAC=Friendly Name
+#   - MAC may use ':' or '-' and any letter case
+#   - Blank lines and lines starting with '#' are ignored
+#   - Listed devices always get an entity (even when offline)
+#     and are enabled by default
+#   - Name priority: this file > router hostname > "Device <MAC>"
+#   - Changes are picked up automatically within a scan or two,
+#     no restart needed
+#   - A name you set yourself in the Home Assistant UI always wins
+# ==========================================================
+
+# Examples (remove the leading '#' to use):
+# AA:BB:CC:DD:EE:FF=Living Room TV
+# 22-33-44-55-66-77=Temporary Guest Phone
