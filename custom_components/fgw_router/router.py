@@ -6,108 +6,127 @@ import re
 
 _LOGGER = logging.getLogger(__name__)
 
-# Pattern configured to match MAC and Active state ignoring IP and Expiration columns
+
+class CannotConnect(Exception):
+    """Raised when the router cannot be reached or returns no data."""
+
+
+# Matches: | name | MAC | IP | expiry | port | ACTIVE
+# Columns are restricted to a single line ([^|\r\n]) so a match can never
+# span two table rows.
 _DHCP_REGEX = re.compile(
-    r"\|\s*[^\|]*\s*\|\s*(?P<mac>([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\s*\|\s*[^\|]+\s*\|\s*[^\|]+\s*\|\s*(?P<port>[a-z0-9\._\-]+)\s*\|\s*(?P<active>TRUE|FALSE|true|false)",
+    r"\|[^|\r\n]*\|\s*(?P<mac>(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2})\s*\|"
+    r"[^|\r\n]*\|[^|\r\n]*\|\s*(?P<port>[^|\s]+)\s*\|\s*(?P<active>TRUE|FALSE)\b",
+    re.IGNORECASE,
 )
 
 
-async def _read_until(reader, expect_bytes, timeout=15):
-    """Helper to strictly read from stream until expected sequence is hit (case-insensitive)."""
+async def _read_until(reader, expect_bytes: bytes, timeout: int = 15) -> bytes:
+    """Read from the stream until the expected sequence appears (case-insensitive)."""
     buffer = bytearray()
     expect_lower = expect_bytes.lower()
-    
+
     while True:
         if expect_lower in buffer.lower():
             break
-            
+
         try:
             chunk = await asyncio.wait_for(reader.read(4096), timeout=timeout)
-            if not chunk:
-                _LOGGER.debug("Telnet stream closed prematurely by remote host.")
-                # RAISE EXCEPTION: Force the retry loop to acknowledge the drop
-                raise ConnectionError("Telnet connection lost before expected prompt was found.")
-            buffer.extend(chunk)
         except asyncio.TimeoutError:
             _LOGGER.warning(
-                "Telnet timeout reached while waiting for %s. Raw buffer contents so far:\n%s",
+                "Telnet timeout while waiting for %s. Raw buffer so far:\n%s",
                 expect_bytes,
-                buffer.decode("utf-8", errors="ignore")
+                buffer.decode("utf-8", errors="ignore"),
             )
-            raise ConnectionError("Timeout waiting for router terminal prompt.")
+            raise ConnectionError("Timeout waiting for router terminal prompt.") from None
+
+        if not chunk:
+            _LOGGER.debug("Telnet stream closed prematurely by remote host.")
+            raise ConnectionError("Telnet connection lost before expected prompt was found.")
+        buffer.extend(chunk)
+
     return bytes(buffer)
 
 
 async def _execute_dhcp_fetch(host, port, username, password) -> bytes | None:
-    """Helper representing a single conversation sequence to fetch DHCP leases."""
+    """Run a single telnet conversation that fetches the DHCP lease table."""
     connect = asyncio.open_connection(host, port)
     reader, writer = await asyncio.wait_for(connect, timeout=15)
 
     try:
-        # Step 1: Wait for login prompt
+        # Step 1: login prompt
         await _read_until(reader, b"login:")
-        
-        # Step 2: Write username and wait for password prompt
-        writer.write(f"{username}\r\n".encode("ascii"))
+
+        # Step 2: username -> password prompt
+        writer.write(f"{username}\r\n".encode("utf-8"))
         await writer.drain()
         await _read_until(reader, b"password:")
-        
-        # Step 3: Write password and wait for cli prompt
-        writer.write(f"{password}\r\n".encode("ascii"))
+
+        # Step 3: password -> CLI prompt
+        writer.write(f"{password}\r\n".encode("utf-8"))
         await writer.drain()
         await _read_until(reader, b"cli> ")
 
-        # Explicitly disable terminal paging for this session
+        # Disable terminal paging for this session
         writer.write(b"system/terminal/pagesize --size=0\r\n")
         await writer.drain()
         await _read_until(reader, b"cli> ")
-        
-        # Step 4: Write command to retrieve leases
+
+        # Step 4: retrieve leases
         writer.write(b"lan/dhcp/show\r\n")
         await writer.drain()
         output = await _read_until(reader, b"/cli> ")
-        
-        # Step 5: Quit gracefully
+
+        # Step 5: quit gracefully
         writer.write(b"quit\r\n")
         await writer.drain()
         return output
-        
+
     finally:
         try:
             writer.close()
             await writer.wait_closed()
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
 
-async def fetch_fgw_data(host, port, username, password) -> set[str]:
-    """Retrieve and parse connected devices from FGW router with fallback retry loop."""
-    devices = set()
-    output = None
-    max_attempts = 5
 
-    # Primary Try Loop for DHCP Table
+async def fetch_fgw_data(
+    host, port, username, password, max_attempts: int = 5
+) -> set[str]:
+    """Return the set of active MAC addresses (AA:BB:CC:DD:EE:FF).
+
+    Raises CannotConnect if no data could be fetched, so callers can tell
+    "router unreachable" apart from "router reachable, no active devices".
+    """
+    output: bytes | None = None
+    last_err: Exception | None = None
+
     for attempt in range(1, max_attempts + 1):
         try:
-            _LOGGER.debug("Fetching FGW DHCP leases - Attempt %d of %d", attempt, max_attempts)
+            _LOGGER.debug(
+                "Fetching FGW DHCP leases - attempt %d of %d", attempt, max_attempts
+            )
             output = await _execute_dhcp_fetch(host, port, username, password)
             if output:
                 break
-        except Exception as err:
-            _LOGGER.debug("Telnet session tracking dropped on attempt %d: %s", attempt, err)
-            if attempt < max_attempts:
-                # Cool down to let the router reset its internal connection state table
-                await asyncio.sleep(3)
-            else:
-                _LOGGER.warning("All %d DHCP fetch attempts failed due to connection drops.", max_attempts)
+        except Exception as err:  # noqa: BLE001
+            last_err = err
+            _LOGGER.debug("FGW fetch attempt %d/%d failed: %s", attempt, max_attempts, err)
 
-    if output:
-        decoded = output.decode("utf-8", errors="ignore")
-        _LOGGER.debug("Parsed Data Table Response: %s", decoded)
+        if attempt < max_attempts:
+            # Let the router reset its internal connection state table
+            await asyncio.sleep(3)
 
-        for match in _DHCP_REGEX.finditer(decoded):
-            mac = match.group("mac").upper()
-            active_val = match.group("active").lower()
-            if active_val == "true":
-                devices.add(mac)
+    if not output:
+        raise CannotConnect(
+            f"No data from router after {max_attempts} attempt(s): {last_err}"
+        )
 
-    return devices
+    decoded = output.decode("utf-8", errors="ignore")
+    _LOGGER.debug("Parsed data table response: %s", decoded)
+
+    return {
+        match.group("mac").upper().replace("-", ":")
+        for match in _DHCP_REGEX.finditer(decoded)
+        if match.group("active").lower() == "true"
+    }

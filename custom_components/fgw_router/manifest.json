@@ -1,11 +1,12 @@
 {
   "domain": "fgw_router_ext",
-  "name": "fgw_router_ext",
-  "documentation": "https://github.com/dggithub1234/fgw_router_ext",
-  "version": "2.0.0",
-  "requirements": [],
-  "dependencies": [],
+  "name": "Altice / MEO FiberGateway",
   "codeowners": [],
   "config_flow": true,
-  "iot_class": "local_polling"
+  "dependencies": [],
+  "documentation": "https://github.com/dggithub1234/fgw_router_ext",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "2.0.1"
 }
