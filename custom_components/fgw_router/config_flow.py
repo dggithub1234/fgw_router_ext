@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import DOMAIN
-from .router import CannotConnect, fetch_fgw_data
+from .router import CannotConnect, InvalidAuth, fetch_fgw_data
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ class FiberGatewayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Handle the initial user form configuration step."""
         errors: dict[str, str] = {}
+        defaults = user_input or {}
 
         if user_input is not None:
             # Prevent adding the same router twice
@@ -47,6 +48,8 @@ class FiberGatewayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     user_input[CONF_PASSWORD],
                     max_attempts=1,
                 )
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             except Exception:  # noqa: BLE001
@@ -60,15 +63,9 @@ class FiberGatewayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         data_schema = vol.Schema(
             {
-                vol.Required(
-                    CONF_HOST, default=(user_input or {}).get(CONF_HOST, "")
-                ): str,
-                vol.Required(
-                    CONF_PORT, default=(user_input or {}).get(CONF_PORT, 23)
-                ): int,
-                vol.Required(
-                    CONF_USERNAME, default=(user_input or {}).get(CONF_USERNAME, "")
-                ): str,
+                vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
+                vol.Required(CONF_PORT, default=defaults.get(CONF_PORT, 23)): int,
+                vol.Required(CONF_USERNAME, default=defaults.get(CONF_USERNAME, "")): str,
                 vol.Required(CONF_PASSWORD): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),

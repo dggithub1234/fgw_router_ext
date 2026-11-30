@@ -14,6 +14,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to the router or no data was returned.",
+      "invalid_auth": "The router rejected the username or password.",
       "unknown": "Unexpected error."
     },
     "abort": {
